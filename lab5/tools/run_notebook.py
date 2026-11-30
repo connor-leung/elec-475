@@ -1,4 +1,4 @@
-"""Run sketch_lab.ipynb headless with some CFG settings changed, and save it with its outputs.
+"""Run sketch_lab_local.ipynb (tools/build_notebook.py --local) headless with some CFG settings changed, and save it with its outputs.
 
 The overrides are written into the Settings cell itself (not passed through the environment), so
 the saved notebook shows exactly which settings produced its outputs.
@@ -21,7 +21,7 @@ LAB = Path(__file__).resolve().parent.parent
 out_path = Path(sys.argv[1])
 overrides = [a.split('=', 1) for a in sys.argv[2:]]
 
-nb = nbformat.read(LAB / 'sketch_lab.ipynb', as_version=4)
+nb = nbformat.read(LAB / 'sketch_lab_local.ipynb', as_version=4)   # built with --local
 cfg_cell = next(c for c in nb.cells if c.cell_type == 'code' and c.source.startswith('CFG = dict('))
 for key, value in overrides:
     pattern = rf'^(\s*){key}=[^,\n]*,'

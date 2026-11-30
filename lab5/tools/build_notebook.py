@@ -1,18 +1,23 @@
 """Build lab5/sketch_lab.ipynb from the untouched starter notebook.
 
-Fills in the TODO cells (Tasks 1-6), the Task 7 hooks (sketch augmentation and an auxiliary
-classification loss), and a small local-machine patch (Apple-silicon MPS device, local paths,
-saved Hugging Face token). Re-run this script after editing it; it never changes the starter.
+Fills in the TODO cells (Tasks 1-6) and the Task 7 hooks (sketch augmentation and an auxiliary
+classification loss). Re-run this script after editing it; it never changes the starter.
 
-    python tools/build_notebook.py
+    python tools/build_notebook.py           # Colab version -> sketch_lab.ipynb (the one submitted)
+    python tools/build_notebook.py --local   # + Apple-silicon patch -> sketch_lab_local.ipynb
+
+The --local build adds the MPS device, local paths and the token saved by `hf auth login`;
+tools/run_notebook.py uses it to run the notebook headless on a Mac.
 """
 import json
 import re
+import sys
 from pathlib import Path
 
+LOCAL = '--local' in sys.argv
 HERE = Path(__file__).resolve().parent.parent
 SRC = HERE / 'sketch_lab_starter.ipynb'
-DST = HERE / 'sketch_lab.ipynb'
+DST = HERE / ('sketch_lab_local.ipynb' if LOCAL else 'sketch_lab.ipynb')
 
 nb = json.loads(SRC.read_text())
 cells = nb['cells']
@@ -68,7 +73,10 @@ replace_once(I_CFG, "    TEMP_INIT=0.07,      # starting InfoNCE temperature (it
              "    TEMP_INIT=0.07,      # starting InfoNCE temperature (it is learned)\n"
              "    LOSS='infonce',      # Task 7 B: 'infonce' or 'infonce_cls' (+ classification loss)\n"
              "    CLS_WEIGHT=0.5,      # Task 7 B: weight of the classification loss\n")
-set_src(I_CFG, src(I_CFG).rstrip('\n') + '''
+# ---------------------------------------------------------------- Local build only (--local)
+# Settings (section 1) and Setup (section 2): Apple-silicon GPU, local paths, saved HF token
+if LOCAL:
+    set_src(I_CFG, src(I_CFG).rstrip('\n') + '''
 
 # ---- running on a local machine instead of Colab (ignored in Colab) ----
 import sys
@@ -77,39 +85,38 @@ if 'google.colab' not in sys.modules:
                NUM_WORKERS=0)   # macOS cannot send notebook-defined Datasets to worker processes
 ''')
 
-# ---------------------------------------------------------------- Setup (section 2): local patch
-replace_once(I_SETUP, "import os, sys, csv, json, math, time, random, subprocess, zipfile\n",
-             "import os, sys, csv, json, math, time, random, subprocess, zipfile\n"
-             "os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')   # local patch: Apple GPU\n")
-replace_once(I_SETUP, "HF_TOKEN = os.environ.get('HF_TOKEN')\n",
-             "HF_TOKEN = os.environ.get('HF_TOKEN')\n"
-             "if not HF_TOKEN and not IN_COLAB:   # local patch: the token saved by `hf auth login`\n"
-             "    from huggingface_hub import get_token\n"
-             "    HF_TOKEN = get_token()\n")
-replace_once(I_SETUP,
-             "DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
-             "USE_AMP = DEVICE == 'cuda'\n"
-             "HARDWARE = torch.cuda.get_device_name(0) if DEVICE == 'cuda' else 'CPU'\n",
-             "# Local patch: also use an Apple-silicon GPU (MPS); mixed precision stays CUDA-only (fp32 on MPS)\n"
-             "if torch.cuda.is_available():\n"
-             "    DEVICE = 'cuda'\n"
-             "elif torch.backends.mps.is_available():\n"
-             "    DEVICE = 'mps'\n"
-             "else:\n"
-             "    DEVICE = 'cpu'\n"
-             "USE_AMP = DEVICE == 'cuda'\n"
-             "if DEVICE == 'cuda':\n"
-             "    HARDWARE = torch.cuda.get_device_name(0)\n"
-             "elif DEVICE == 'mps':\n"
-             "    chip = subprocess.run(['sysctl', '-n', 'machdep.cpu.brand_string'],\n"
-             "                          capture_output=True, text=True).stdout.strip()\n"
-             "    HARDWARE = f'{chip} GPU (MPS)'\n"
-             "else:\n"
-             "    HARDWARE = 'CPU'\n")
-replace_once(I_SETUP, "    torch.cuda.manual_seed_all(seed)\n",
-             "    torch.cuda.manual_seed_all(seed)\n"
-             "    if torch.backends.mps.is_available():   # local patch\n"
-             "        torch.mps.manual_seed(seed)\n")
+    replace_once(I_SETUP, "import os, sys, csv, json, math, time, random, subprocess, zipfile\n",
+                 "import os, sys, csv, json, math, time, random, subprocess, zipfile\n"
+                 "os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')   # local patch: Apple GPU\n")
+    replace_once(I_SETUP, "HF_TOKEN = os.environ.get('HF_TOKEN')\n",
+                 "HF_TOKEN = os.environ.get('HF_TOKEN')\n"
+                 "if not HF_TOKEN and not IN_COLAB:   # local patch: the token saved by `hf auth login`\n"
+                 "    from huggingface_hub import get_token\n"
+                 "    HF_TOKEN = get_token()\n")
+    replace_once(I_SETUP,
+                 "DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
+                 "USE_AMP = DEVICE == 'cuda'\n"
+                 "HARDWARE = torch.cuda.get_device_name(0) if DEVICE == 'cuda' else 'CPU'\n",
+                 "# Local patch: also use an Apple-silicon GPU (MPS); mixed precision stays CUDA-only (fp32 on MPS)\n"
+                 "if torch.cuda.is_available():\n"
+                 "    DEVICE = 'cuda'\n"
+                 "elif torch.backends.mps.is_available():\n"
+                 "    DEVICE = 'mps'\n"
+                 "else:\n"
+                 "    DEVICE = 'cpu'\n"
+                 "USE_AMP = DEVICE == 'cuda'\n"
+                 "if DEVICE == 'cuda':\n"
+                 "    HARDWARE = torch.cuda.get_device_name(0)\n"
+                 "elif DEVICE == 'mps':\n"
+                 "    chip = subprocess.run(['sysctl', '-n', 'machdep.cpu.brand_string'],\n"
+                 "                          capture_output=True, text=True).stdout.strip()\n"
+                 "    HARDWARE = f'{chip} GPU (MPS)'\n"
+                 "else:\n"
+                 "    HARDWARE = 'CPU'\n")
+    replace_once(I_SETUP, "    torch.cuda.manual_seed_all(seed)\n",
+                 "    torch.cuda.manual_seed_all(seed)\n"
+                 "    if torch.backends.mps.is_available():   # local patch\n"
+                 "        torch.mps.manual_seed(seed)\n")
 
 # ---------------------------------------------------------------- Section 9: sketch augmentation (Task 7 A)
 set_src(I_AUG, '''def sketch_transform(train):
