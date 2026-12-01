@@ -1,0 +1,568 @@
+ ▐▛███▛█   Claude Code v2.1.333
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   ~/Documents/GitHub/elec-475/lab5
+
+
+❯ What are the functions that can help implement the math in this screenshot    
+  for creating InfoNCE '/var/folders/sm/zy4qrcg14hnd8jftrkvq88j80000gn/T/Tempor 
+  aryItems/NSIRD_screencaptureui_LB0evj/Screenshot 2026-11-30 at                
+  9.40.08 PM.png'                                                               
+  ⎿  ⧉ Selected 2 lines from lab5/base_run.ipynb in Visual Studio Code
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+⏺ Each piece of the formula maps to one PyTorch call. These are the ones that
+  fit the steps in your notebook's markdown cell (InfoNCE.forward in
+  base_run.ipynb):
+
+  Math: L2-normalise sᵢ, pⱼ
+  Function: F.normalize(x, dim=-1) (torch.nn.functional)
+  Notes: Call .float() first, since the output under amp() is fp16.
+    Normalising is also what makes 5*s give the same loss as s in the check.
+  ────────────────────────────────────────
+  Math: All sᵢᵀpⱼ at once (B×B matrix)
+  Function: s @ p.T (or torch.matmul)
+  Notes: Row i holds sketch i compared with every photo j.
+  ────────────────────────────────────────
+  Math: ÷ τ
+  Function: * self.scale()
+  Notes: scale() is 1/τ. Use it instead of a fixed 0.07 so τ gets a gradient
+    and is learned.
+  ────────────────────────────────────────
+  Math: −(1/B) Σᵢ log( exp(·ᵢᵢ) / Σⱼ exp(·ᵢⱼ) )
+  Function: F.cross_entropy(logits, targets)
+  Notes: This is exactly softmax, then log, then the negative mean over rows.
+    You don't write the exp, log or sum yourself.
+  ────────────────────────────────────────
+  Math: "correct j for row i is i"
+  Function: targets = torch.arange(B, device=logits.device)
+  Notes: The diagonal holds the positive pairs.
+  ────────────────────────────────────────
+  Math: 𝓛_{p→s} (sketches and photos swapped)
+  Function: F.cross_entropy(logits.T, targets)
+  Notes: Transposing turns columns into rows, so you don't need to recompute
+    the matrix.
+  ────────────────────────────────────────
+  Math: ½(𝓛_{s→p} + 𝓛_{p→s})
+  Function: 0.5 * (a + b)
+  Notes: Returns a 0-dim tensor, which the check cell expects.
+
+  Why cross_entropy fits: it treats each row of logits as unnormalised scores
+  over B "classes" and computes −log softmax at the target index, averaged over
+  rows. That's the fraction inside the log in your formula, with the 1/B average
+  included. It's also numerically stable (it uses log-sum-exp internally),
+  which a hand-written torch.exp(...).sum() would not be.
+
+  You can ignore pidx, as the markdown says. Your check cell then tests that
+  random inputs give about log(128) ≈ 4.85, identical inputs give about 0, the
+  loss is unchanged by input scale and symmetric in s and p, and log_scale gets
+  a gradient.
+
+✻ Churned for 14s · done 9:40 PM
+
+❯ what does this look like all together?                                        
+
+⏺ Here's the full forward, with each line tied to a step in the formula:
+
+      def forward(self, s, p, pidx):
+          """s, p: [B, D]; row k of s matches row k of p. Returns the loss."""
+          # 1. L2-normalise (fp32 first, because amp() gives fp16)
+          s = F.normalize(s.float(), dim=-1)
+          p = F.normalize(p.float(), dim=-1)
+
+          # 2. B×B similarity matrix, divided by τ (scale() is 1/τ)
+          logits = (s @ p.T) * self.scale()
+
+          # Row i's correct answer is column i (the diagonal)
+          targets = torch.arange(logits.size(0), device=logits.device)
+
+          # 3. Sketch → photo: cross-entropy over each row
+          loss_s2p = F.cross_entropy(logits, targets)
+
+          # 4. Photo → sketch: the same over each column (transpose)
+          loss_p2s = F.cross_entropy(logits.T, targets)
+
+          # 5. Average the two directions
+          return 0.5 * (loss_s2p + loss_p2s)
+
+  This needs import torch.nn.functional as F. The starter notebook probably
+  already imports it in an early cell; if not, add it.
+
+  The two cross_entropy calls do all the work of 𝓛_{s→p} and 𝓛_{p→s}. Each one
+  takes softmax along the rows, picks the log-probability on the diagonal,
+  negates it and averages over the batch. That is the −(1/B) Σ log(exp/Σexp)
+  term in your formula.
+
+  I haven't run this. Paste it in place of the TODO/raise lines and run the
+  Check Task 2 cell to confirm it passes.
+
+✻ Baked for 6s · done 9:41 PM
+
+※ recap: You're implementing the InfoNCE loss for Task 2 of Lab 5, and I've written the full `forward` method (still untested). Next, paste it over the TODO in `base_run.ipynb` and run the Check Task 2 cell. (turn off recaps in /config)
+
+❯ What settings do I need to consider when implementing task 3                  
+  ⎿  ⧉ Selected 6 lines from base_run.ipynb in Visual Studio Code
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Here's what Task 3 needs you to set or decide, in the order of 3a–3d. I took
+  it from the Task 3 markdown, its hints, and the given helper cells in
+  base_run.ipynb.
+
+  3a. Optimiser and LR schedule
+
+  AdamW parameter groups. Each group gets its own lr and weight_decay:
+
+  ┌─────────────┬───────────────────┬───────────────────┬───────────────────┐
+  │    Group    │      Params       │        lr         │   weight_decay    │
+  ├─────────────┼───────────────────┼───────────────────┼───────────────────┤
+  │ head        │ sketch_model.head │ CFG['LR_HEAD']    │ CFG['WEIGHT_DECAY │
+  │             │ .parameters()     │ (1e-3)            │ '] (0.05)         │
+  ├─────────────┼───────────────────┼───────────────────┼───────────────────┤
+  │             │ loss_fn.parameter │                   │ 0. Decay would    │
+  │ temperature │ s()               │ CFG['LR_HEAD']    │ pull log_scale    │
+  │             │                   │                   │ toward 0 (τ → 1). │
+  ├─────────────┼───────────────────┼───────────────────┼───────────────────┤
+  │             │ [p for p in       │                   │                   │
+  │ DINO        │ sketch_backbone.p │ CFG['LR_BACKBONE' │ CFG['WEIGHT_DECAY │
+  │             │ arameters() if    │ ] (2e-5)          │ ']                │
+  │             │ p.requires_grad]  │                   │                   │
+  └─────────────┴───────────────────┴───────────────────┴───────────────────┘
+
+  - Add the DINO group only if FINETUNE is True. When TRAIN_BLOCKS=0,
+    sketch_backbone is None.
+  - Filter on requires_grad. Only the last TRAIN_BLOCKS blocks are unfrozen.
+  - The backbone learning rate is about 50× smaller than the head's. Pretrained
+    weights need small updates or they lose what DINO learned.
+
+  Schedule (LambdaLR):
+  - Total steps: EPOCHS * n_train_batches().
+  - Warm-up steps: min(CFG['WARMUP_STEPS'], total // 10). Guard against 0 with
+    max(1, ...), because a QUICK_RUN can have very few steps.
+  - The lambda returns a multiplier of each group's base LR, so one function
+    covers all three groups:
+
+  total = EPOCHS * n_train_batches()
+  warm = max(1, min(CFG['WARMUP_STEPS'], total // 10))
+
+  def lr_lambda(step):
+      if step < warm:
+          return (step + 1) / warm                            # linear warm-up
+      progress = (step - warm) / max(1, total - warm)
+      return 0.5 * (1 + math.cos(math.pi * progress))          # cosine down to 
+  0
+
+  - Call sched.step() once per batch, not once per epoch, since total is counted
+    in batches.
+
+  3b. Training step
+
+  - Order: opt.zero_grad(), then with amp(): s = sketch_model(x), then p = 
+    train_split.photo_feats[pidx], then loss = loss_fn(s, p, pidx), then
+    scaler.scale(loss).backward(), scaler.step(opt), scaler.update(),
+    sched.step().
+  - photo_feats is stored in fp16. Your InfoNCE already calls .float() on its
+    inputs, so that's handled.
+  - For the mean training loss, add up loss.item() and divide by the number of
+    batches. Don't add up the tensors themselves, or each epoch's autograd graph
+    stays in memory.
+  - You may see a warning that lr_scheduler.step() was called before
+    optimizer.step(). It's harmless: the scaler skips a step when it finds
+    inf/NaN gradients early in training.
+  - If you add gradient clipping later, call scaler.unscale_(opt) before
+    clip_grad_norm_.
+
+  3c. Validation
+
+  - Use sketch_model.eval() and torch.no_grad(), still inside amp(), and take
+    val_split.photo_feats[pidx].
+  - The next epoch puts the model back in training mode with
+    sketch_model.train() at the top of the loop. Keep that line.
+  - Batch size matters for the loss value. InfoNCE on random inputs is about
+    log(B). In head-only mode the validation batches hold 1024, while training
+    batches hold 128. So val loss will sit higher than train loss without any
+    overfitting. Mention this when you discuss the Task 4 curves. In fine-tune
+    mode the last validation batch is smaller, so weighting each batch's loss by
+    its size gives a slightly more accurate mean.
+  - vr = evaluate(*embed_split(sketch_model, val_split), val_split).
+
+  3d. Best checkpoint
+
+  - if vr['s2p_inst'][1] > best_score: best_score = ...; save_best(). Choose the
+    checkpoint by validation R@1, not by val loss.
+
+  Run settings in CFG
+
+  - Run with QUICK_RUN=True first. That gives 2 epochs when fine-tuning (10
+    head-only), so it catches bugs quickly.
+  - TRAIN_BLOCKS decides FINETUNE and the default EPOCHS (20 vs 60).
+  - BATCH_SIZE controls how many negatives each step sees. If you change it on a
+    T4, watch GPU memory.
+  - For the full run, the TA reference (DINOv3, 12 blocks, 20 epochs) reached
+    about 38% val instance R@1 after epoch 1 and about 56% at the end. Use it to
+    judge your run.
+
+✻ Sautéed for 31s · done 10:07 PM
+
+※ recap: You're working through ELEC 475 Lab 5's training cell; InfoNCE is written but not yet tested, and I explained the Task 3 settings. Next, fill in 3a–3d in base_run.ipynb and test it with QUICK_RUN=True. (turn off recaps in /config)
+
+❯ what are some helper functions or variables I need to set before I setp opt   
+  to AdamW and setting up the sched with cosine decay                           
+
+⏺ You need four things before the two opt = ... / sched = ... lines:
+
+  1. param_groups: a list of dicts, one per group, each with its own lr and
+     weight_decay.
+  2. total_steps: how many times sched.step() will be called over the whole run.
+  3. warmup_steps: the shorter of CFG['WARMUP_STEPS'] and 10% of total_steps.
+  4. lr_lambda(step): a function that returns the LR multiplier for a given
+     step.
+
+  Everything else is already defined in earlier given cells: FINETUNE,
+  sketch_model, sketch_backbone, loss_fn, EPOCHS, n_train_batches(), CFG and
+  math.
+
+  # ---- 3a. Optimiser and learning-rate schedule ----
+
+  # 1. Parameter groups
+  param_groups = [
+      {'params': sketch_model.head.parameters(),
+       'lr': CFG['LR_HEAD'], 'weight_decay': CFG['WEIGHT_DECAY']},
+      {'params': loss_fn.parameters(),
+       'lr': CFG['LR_HEAD'], 'weight_decay': 0.0},          # temperature: no 
+  decay
+  ]
+  if FINETUNE:
+      param_groups.append(
+          {'params': [w for w in sketch_backbone.parameters() if
+  w.requires_grad],
+           'lr': CFG['LR_BACKBONE'], 'weight_decay': CFG['WEIGHT_DECAY']})
+
+  # 2. Total number of scheduler steps (one per batch)
+  total_steps = EPOCHS * n_train_batches()
+
+  # 3. Warm-up length: WARMUP_STEPS, or 10% of all steps if that is fewer (at 
+  least 1)
+  warmup_steps = max(1, min(CFG['WARMUP_STEPS'], total_steps // 10))
+
+  # 4. Multiplier on each group's base lr: linear warm-up, then cosine down to 0
+  def lr_lambda(step):
+      if step < warmup_steps:
+          return (step + 1) / warmup_steps
+      progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+      return 0.5 * (1 + math.cos(math.pi * progress))
+
+  opt = torch.optim.AdamW(param_groups)
+  sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
+
+  - No top-level lr in AdamW(...): each group sets its own, which overrides the
+    default.
+  - One lr_lambda for all groups: LambdaLR multiplies each group's own base LR
+    by the same factor. The head and the backbone keep their 50:1 ratio
+    throughout warm-up and decay.
+  - The temperature group has no weight decay: decay would pull log_scale toward
+    0, which pushes τ toward 1.
+  - Name the loop variable w, not p: the training loop uses p for the photo
+    features.
+  - The max(1, ...) guards stop a divide-by-zero on very short QUICK_RUNs.
+  - Where sched.step() goes: total_steps counts batches, so call it once per
+    batch inside the training loop. If you call it once per epoch, the cosine
+    curve barely moves.
+
+  I haven't run this. A quick check is to print sched.get_last_lr() right after
+  you create sched. It should show three small values, or two in head-only mode:
+  each group's base LR × 1/warmup_steps.
+
+✻ Cogitated for 10s · done 10:15 PM
+
+❯ What additional setup do I need for 3c before I calculate the mean loss over  
+  val_loss_batches() and evaluate?                                              
+  ⎿  ⧉ Selected 3 lines from sketch_lab_starter.ipynb in Visual Studio Code
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ For 3c you need three things before the loop over val_loss_batches(): put the
+  model in eval mode, turn off gradients, and set up a running total. evaluate()
+  needs no setup, because the given embed_split() (in sketch_lab_starter.ipynb)
+  already calls sketch_model.eval(), runs under @torch.no_grad() and amp(), and
+  L2-normalises the embeddings.
+
+      # ---- 3c. Validation ----
+      sketch_model.eval()                      # 1. eval mode: dropout off (if 
+  your head has it)
+      val_total, val_count = 0.0, 0            # 2. running total for the mean
+      with torch.no_grad():                    # 3. no gradients, so no graph is
+  built
+          for x, pidx in val_loss_batches():
+              with amp():
+                  s = sketch_model(x)
+              p = val_split.photo_feats[pidx]  # validation photos, not 
+  train_split
+              loss = loss_fn(s, p, pidx)
+              val_total += loss.item() * len(pidx)   # weight by batch size
+              val_count += len(pidx)
+      val_loss = val_total / val_count
+
+      vr = evaluate(*embed_split(sketch_model, val_split), val_split)
+
+  - sketch_model.eval(): switches off dropout and anything else that behaves
+    differently in training. If your Task 1 head has dropout, leaving it on
+    makes validation scores noisy and too low.
+  - torch.no_grad(): stops PyTorch from building the autograd graph. That saves
+    memory and time, and you aren't calling .backward() here anyway.
+  - val_split.photo_feats: the pidx values index the validation split's photos.
+    Using train_split.photo_feats here would pair each sketch with the wrong
+    photo, and nothing would raise an error.
+  - Weighting by batch size: when fine-tuning, the last validation batch is
+    smaller than the rest. Weighting gives the true per-sample mean. A plain
+    average of the batch losses is close but slightly off.
+  - No opt or scaler calls: validation never updates weights or the temperature.
+  - Switching back to training mode: the line sketch_model.train() at the top of
+    the next epoch's 3b does this, so keep it there.
+
+  As mentioned earlier, in head-only mode the validation batches hold 1024
+  against 128 for training. InfoNCE grows roughly with log(batch size), so
+  validation loss will read higher than training loss even without overfitting.
+
+✻ Brewed for 11s · done 10:20 PM
+
+※ recap: You're building the Lab 5 sketch-to-photo matcher; InfoNCE (Task 2) is done and you're filling in Task 3's training loop. Next, add the 3c validation code we just covered, then try QUICK_RUN=True and run the Task 3 check cell. (turn off recaps in /config)
+
+❯ For task 4 and task 5, did I implement the plots properly                     
+  ⎿  ⧉ Selected 1 lines from sketch_lab_starter.ipynb in Visual Studio Code
+
+  Listed 1 directory, ran 1 shell command (ctrl+o to expand)
+
+⏺ Yes. Both cells in sketch_lab_starter.ipynb do what the handout asks, and I
+  found no bugs. I couldn't check what the figures look like, though: the
+  notebook has no saved outputs, and runs/ has no .png files yet. Run both cells
+  once and look at the images.
+
+  Task 4 (cell 32): meets the spec
+
+  - One figure with two subplots: train and val loss on the left, val instance
+    and category R@1 on the right. ✔
+  - Saved as RUN_DIR / 'curves.png' before plt.show(), which is the right order.
+    ✔
+  - The best-epoch line and label match how save_best() chooses the model:
+    highest val_inst_r1. ✔
+  - The extra temperature plot is correct. Starting it at TEMP_INIT for epoch 0
+    is a nice touch, and 0.01 is the correct floor, since scale() caps at 100.
+
+  One thing for the write-up: in head-only mode the validation loss is computed
+  on batches of 1024, against 128 for training. InfoNCE grows with log(B), so
+  the val curve will sit above the train curve without any overfitting. Say this
+  in your report so the gap isn't misread.
+
+  Task 5 (cell 36): meets the spec
+
+  - Uses 5 sketch queries with top-5 photos, and 4 photo queries with top-5
+    sketches. ✔
+  - Green and red borders show right or wrong class, ★ marks the exact match,
+    and both figures are saved to RUN_DIR. ✔
+  - sim = test_sk @ test_ph.T is a true cosine similarity, because embed_split()
+    already normalises both. ✔
+  - exact_rank counts photos with a strictly higher score, so 0 means top-1. The
+    rank in the y-label shows where the exact photo landed even when it's
+    outside the top 5, which is useful.
+  - Queries are spread across different classes and use a fixed seed, so the
+    figures are reproducible.
+
+  Small optional changes:
+
+  1. Add a "right class, wrong photo" query. Right now you show 3 exact hits and
+     2 wrong-class failures. The most common case sits between them: category
+     R@1 is far higher than instance R@1. Showing one such query makes the
+     instance vs category point clearly in Q8:
+  near_miss = torch.nonzero((p_cls[top1_photo] == s_cls) & (exact_rank >
+  0)).flatten().tolist()
+  s2p_queries = (pick(successes_pool, 2, rng, used) + pick(near_miss, 2, rng,
+  used)
+                 + pick(wrong_class, 1, rng, used))
+     Build successes_pool the same way you build the list that currently goes
+     into successes.
+  2. Remove a dead guard in pick(). The condition if c < len(s_cls) else None is
+     always true for sketch indices, so cls = int(s_cls[c]) alone does the same
+     thing.
+  3. Clean up whitespace. A few lines have trailing spaces, for example sim_p2s 
+     = sim.T . This is cosmetic only.
+
+✻ Crunched for 29s · done 10:31 PM
+
+※ recap: You're working through the Lab 5 sketch-to-photo notebook, and I just reviewed your Task 4 and 5 plots, which look correct. Next, run both cells to check the saved figures, then start Task 6's class-prototype classifier.
+
+❯ What do I need to consider when I am implementing the prototypes? 1.          
+  Prototypes: for each class, L2-normalise the features of its training photos, 
+  average them, then L2-normalise the average.                                  
+  ⎿  ⧉ Selected 2 lines from sketch_lab_starter.ipynb in Visual Studio Code
+
+⏺ Things to get right when you build the prototypes:
+
+  1. Normalise each photo before averaging.
+  The order is normalise, average, normalise again. If you average raw features,
+  photos with larger vector norms pull the average toward themselves.
+  Normalising first gives every photo an equal vote on direction.
+
+  2. Normalise the average again.
+  The mean of unit vectors is shorter than 1, and how much shorter depends on
+  how spread out the class is. test_sk is already unit-length, so a dot product
+  with a re-normalised prototype is a true cosine similarity. Without this step,
+  tight classes (longer mean vectors) get an unfair boost.
+
+  3. Use dim=-1 everywhere.
+  F.normalize(x, dim=-1) normalises each row, which is each image. Using the
+  wrong dim would normalise across images.
+
+  4. Convert to float first.
+  train_split.photo_feats is stored in fp16 (the same reason InfoNCE needs
+  .float()). Averaging hundreds of fp16 vectors loses precision, so call
+  .float() first.
+
+  5. Put everything on the same device.
+  photo_feats is on DEVICE; in 3b it's indexed with pidx on the GPU. test_sk is
+  on the CPU, because embed_split() calls .cpu(). Move one to match the other
+  before test_sk @ protos.T, or you'll get a device-mismatch error.
+
+  6. Use the train split only.
+  The handout says training photos. Using test photos would leak the answer. Use
+  all training photos, not only photos_with_sketches, since more photos give a
+  better class average.
+
+  7. Make row c the prototype of class c.
+  Then sim.argmax(1) directly returns class IDs that you can compare with
+  test_split.sketch_cls. Size the result as (len(CLASS_NAMES), FEAT_DIM). With
+  QUICK_RUN only 20 classes load, so use len(CLASS_NAMES) rather than a
+  hard-coded 125. Check that it matches int(train_split.photo_cls.max()) + 1.
+
+  8. Guard against empty classes.
+  A class with no training photos would divide by zero and give NaN, and that
+  NaN would silently spread into the argmax. This shouldn't happen with the full
+  dataset, but an assert (counts > 0).all() costs nothing.
+
+  Putting it together:
+
+  feats = F.normalize(train_split.photo_feats.float().cpu(), dim=-1)    # 1, 3, 
+  4, 5
+  labels = train_split.photo_cls.cpu().long()
+  C = len(CLASS_NAMES)
+
+  sums = torch.zeros(C, feats.shape[1]).index_add_(0, labels, feats)    # sum 
+  per class
+  counts = torch.bincount(labels, minlength=C)
+  assert (counts > 0).all(), 'a class has no training photos'
+  protos = F.normalize(sums / counts[:, None], dim=-1)                  # 2: 
+  mean, then re-normalise
+
+  index_add_ adds each photo's row into its class's row in a single call, so you
+  don't need a Python loop over classes. A loop like feats[labels == c].mean(0)
+  gives the same result and is easier to read, just slower. I haven't run this
+  snippet.
+
+  For steps 2 and 3, take pred = (test_sk.float() @ protos.T).argmax(1) and
+  compare it with test_split.sketch_cls over all test sketches to get class_acc
+  in percent.
+
+✻ Brewed for 14s · done 10:40 PM
+
+❯ Did I implement the figures correctly?                                        
+  ⎿  ⧉ Selected 21 lines from sketch_lab_starter.ipynb in Visual Studio Code
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ The figure code is correct, but the cell will crash before it reaches the
+  figure, on the guess line in step 2:
+
+  guess = (test_sk.float().cpu() @ protos.t).argmax(1)
+
+  protos.t without parentheses is the method itself, not the transposed tensor.
+  The @ raises TypeError: unsupported operand type(s) for @: 'Tensor' and 
+  'builtin_function_or_method'. Change it to either of these:
+
+  guess = (test_sk.float().cpu() @ protos.T).argmax(1)      # or protos.t()
+
+  guess and class_acc are only set after that line, so neither the figure nor
+  the Task 6 check runs until it's fixed.
+
+  Step 4, the figure: meets the spec
+  - 8 test sketches with their guessed and true classes. ✔
+  - Green for right and red for wrong, on both the title text and a thick
+    border. ✔
+  - Saved to RUN_DIR / 'class_guesses.png' before plt.show(). ✔
+  - A fixed seed, and min(3, len(wrong)), so it won't crash if there are fewer
+    than 3 wrong guesses.
+
+  Small notes:
+  - The 5 right / 3 wrong split is chosen by you, not drawn at random, so it
+    doesn't reflect the real accuracy. That's fine, but say so in the caption or
+    report, so nobody reads "5 of 8 right" as the score. class_acc in the title
+    already gives the true number.
+  - ok = guess[j] == truth[j] is a 0-dim tensor. It works in the if/conditional
+    expressions, but bool(...) would make that explicit.
+
+  Steps 1–3: also correct
+  - No division by the count: normalising the per-class sum gives exactly the
+    same vector as normalising the mean, because dividing by a positive count
+    only changes the length, not the direction. So no counts is needed here.
+  - Devices and types match: photo_cls is a CPU int64 tensor, and you moved
+    photo_feats to the CPU, so index_add_ works.
+  - Class count is right: len(CLASSES) matches len(CLASS_NAMES) and is trimmed
+    the same way in QUICK_RUN.
+  - Accuracy uses every test sketch, as the handout asks.
+
+  I haven't run the cell. Once you fix .T, run it and the check cell to confirm.
+  Comparing class_acc with category R@1 in your printout is a good point for
+  the report.
+✻ Churned for 19s · done 10:47 PM
+
+※ recap: You're working through the Lab 5 sketch-to-photo notebook, and Task 6's prototype classifier looks right except one crashing line. Next, change protos.t to protos.T in the guess line, then rerun that cell and the Task 6 check.
+
+❯ is base_run now complete?                                                     
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+⏺ The code in base_run.ipynb is complete, but the saved file is not ready to
+  submit: it has no outputs. Every task cell (1–6) is filled in, there are no
+  TODOs or NotImplementedErrors left, and the protos.T fix is in. However, none
+  of its 25 code cells has been run, and the submission checklist asks for this
+  notebook "with its outputs".
+
+  The code: complete
+
+  ┌─────────────┬───────────────────────────────────────────────────────────┐
+  │    Task     │                          Status                           │
+  ├─────────────┼───────────────────────────────────────────────────────────┤
+  │ 1. Head     │ Linear → GELU → Linear ✔                                  │
+  ├─────────────┼───────────────────────────────────────────────────────────┤
+  │ 2. InfoNCE  │ ✔ matches what we went through                            │
+  ├─────────────┼───────────────────────────────────────────────────────────┤
+  │             │ ✔ parameter groups, warm-up + cosine, AMP and scaler,     │
+  │ 3. Training │ validation, save_best(). Validation uses                  │
+  │  loop       │ InfoNCE.forward(loss_fn, ...), so val loss stays pure     │
+  │             │ InfoNCE even in the infonce_cls runs.                     │
+  ├─────────────┼───────────────────────────────────────────────────────────┤
+  │ 4. Curves   │ ✔                                                         │
+  ├─────────────┼───────────────────────────────────────────────────────────┤
+  │ 5.          │ ✔                                                         │
+  │ Retrieval   │                                                           │
+  ├─────────────┼───────────────────────────────────────────────────────────┤
+  │ 6.          │ ✔ .T fixed                                                │
+  │ Prototypes  │                                                           │
+  └─────────────┴───────────────────────────────────────────────────────────┘
+
+  What's still missing
+
+  1. Outputs. The copy on disk was saved without running, so it shows no
+     check-cell passes, curves or results tables. The base run looks done (in
+     runs/, see below). Download the Colab copy of that run with outputs and
+     save it over this file. If that session is gone, re-run the base settings
+     (AUG='none', LOSS='infonce', RUN_TAG='', SEED=0, QUICK_RUN=False) and
+     download it.
+  2. BASE_RUN in the last cell is empty in this file. Your existing
+     runs_for_submission.zip was clearly made with it set, since it holds
+     best.pt for the base run. But if you re-run the zip cell from this copy,
+     set:
+     BASE_RUN = 'dinov3-vits16-pretrain-lvd1689m_blocks12_aug-none'
+
+✻ Cogitated for 37s · done 11:17 PM
+
+※ recap: You're finishing ELEC 475 Lab 5, and the code in base_run.ipynb is complete, with all five runs zipped. Next, download your base run's Colab notebook with its outputs and save it over base_run.ipynb.
