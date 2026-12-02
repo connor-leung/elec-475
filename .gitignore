@@ -24,4 +24,4 @@ __pycache__/
 
 # Lab 5: model weights and the generated submission zip
 *.pt
-lab5/runs_for_submission.zip
+lab5/runs_for_submission*.zip

@@ -16,40 +16,40 @@
   "SEED": 0,
   "RUN_TAG": "aug_clsloss",
   "QUICK_RUN": false,
-  "SAVE_TO_DRIVE": false,
+  "SAVE_TO_DRIVE": true,
   "DRIVE_DIR": "/content/drive/MyDrive/sketch_lab",
   "LOCAL_ZIP": "",
-  "DATA_DIR": "data",
-  "CACHE_DIR": "data/cache",
-  "RUNS_DIR": "runs",
-  "NUM_WORKERS": 0,
   "STUDENT_ZIP_ID": "1VzzfJdszuVJTyxpefE93C9sP8soIe-q1",
+  "DATA_DIR": "/content/data",
+  "CACHE_DIR": "/content/cache",
+  "RUNS_DIR": "",
+  "NUM_WORKERS": 2,
   "QUICK_CLASSES": 20
  },
- "hardware": "Apple M4 Pro GPU (MPS)",
- "train_minutes": 52.11789741516113,
+ "hardware": "Tesla T4",
+ "train_minutes": 22.533241204420726,
  "epochs": 20,
  "test": {
   "s2p_cat": {
-   "1": 88.89772295951843,
-   "5": 96.43614292144775,
-   "10": 97.99947142601013
+   "1": 88.9242172241211,
+   "5": 96.22416496276855,
+   "10": 97.8537380695343
   },
   "s2p_inst": {
-   "1": 34.48595702648163,
-   "5": 75.78166127204895,
-   "10": 89.86486196517944
+   "1": 34.3137264251709,
+   "5": 76.04663372039795,
+   "10": 89.63963985443115
   },
   "p2s_cat": {
    "1": 92.5599992275238,
-   "5": 97.60000109672546,
-   "10": 98.47999811172485
+   "5": 97.35999703407288,
+   "10": 98.00000190734863
   },
   "p2s_inst": {
-   "1": 50.40000081062317,
-   "5": 86.40000224113464,
-   "10": 94.40000057220459
+   "1": 49.75999891757965,
+   "5": 85.51999926567078,
+   "10": 93.59999895095825
   }
  },
- "class_acc": 87.69210577011108
+ "class_acc": 87.45362758636475
 }
